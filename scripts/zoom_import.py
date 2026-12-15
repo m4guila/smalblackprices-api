@@ -160,7 +160,7 @@ def main():
     req = urllib.request.Request(API + '/api/import', method='POST',
                                  data=json.dumps({'items': itens}).encode(),
                                  headers={'Content-Type': 'application/json',
-                                          'x-refresh-key': os.environ['REFRESH_KEY']})
+                                          'x-refresh-key': os.environ['REFRESH_KEY'].strip()})
     print(urllib.request.urlopen(req, timeout=300).read().decode())
 
 
