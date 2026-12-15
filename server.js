@@ -213,6 +213,27 @@ async function priceHistory(ids) {
   return byId;
 }
 
+// Liga a oferta do canal ao produto monitorado (mesmos ids que o /api/import e a GeckoAPI usam)
+function historyIdFromUrl(url) {
+  try {
+    const u = new URL(url);
+    const h = u.hostname;
+    if (h.endsWith('amazon.com.br')) {
+      const m = u.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/);
+      return m ? m[1] : null;
+    }
+    if (h.endsWith('magazineluiza.com.br')) {
+      const m = u.pathname.match(/\/(?:p|divulgador\/oferta)\/([^/]+)\//);
+      return m ? 'mgl-' + m[1] : null;
+    }
+    if (h.includes('mercadolivre')) {
+      const m = u.pathname.match(/(MLBU?)-?(\d+)/);
+      return m ? 'ml-' + m[1] + m[2] : null;
+    }
+  } catch { /* link inválido */ }
+  return null;
+}
+
 function dealScore(p, prices) {
   const fromOriginal = p.originalPrice > p.price ? 1 - p.price / p.originalPrice : 0;
   if (!prices || prices.length < 2 || !(p.price > 0)) return [2, fromOriginal];
@@ -260,18 +281,27 @@ app.get('/api/catalog', async (req, res) => {
       if (prod.error) throw prod.error;
       if (chan.error) console.error('channel_offers:', chan.error.message);
       const products = prod.data.map(r => ({ ...toFront(r), category: r.category }));
+      const chanRows = chan.data || [];
       let hist = new Map();
-      try { hist = await priceHistory(new Set(products.map(p => p.id))); }
+      try {
+        hist = await priceHistory(new Set([...products.map(p => p.id),
+          ...chanRows.map(r => historyIdFromUrl(r.url)).filter(Boolean)]));
+      }
       catch (e) { console.error('prices:', e.message); } // sem histórico: ordena só pelo desconto
       const score = new Map(products.map(p => [p.id, dealScore(p, hist.get(p.id))]));
       products.sort((a, b) => score.get(a.id)[0] - score.get(b.id)[0] || score.get(b.id)[1] - score.get(a.id)[1]);
       catalogCache = { at: Date.now(), data: {
         products,
-        channel: (chan.data || []).map(r => ({
-          id: 'c' + r.id, title: r.title, price: Number(r.price),
-          originalPrice: r.original_price ? Number(r.original_price) : null,
-          url: r.url, image: r.image, store: r.store, checkedAt: r.posted_at, fromChannel: true
-        })),
+        channel: chanRows.map(r => {
+          const hid = historyIdFromUrl(r.url);
+          return {
+            id: 'c' + r.id, title: r.title, price: Number(r.price),
+            originalPrice: r.original_price ? Number(r.original_price) : null,
+            url: r.url, image: r.image, store: r.store, checkedAt: r.posted_at, fromChannel: true,
+            // id do produto monitorado com o mesmo link: o site busca /api/history com ele
+            historyId: hid && (hist.get(hid) || []).length >= 2 ? hid : null
+          };
+        }),
         generatedAt: new Date().toISOString()
       } };
     }
