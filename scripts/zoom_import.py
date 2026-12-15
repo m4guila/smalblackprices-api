@@ -30,8 +30,18 @@ CATEGORIA = [
 MAGALU_PROMOTER = '5847135'
 
 
-def get(u):
-    return urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=30).read().decode('utf-8', 'replace')
+def get(u, tentativas=3):
+    """O Zoom às vezes responde 500/502/503 (instável ou limitando): tenta de novo com espera."""
+    for i in range(tentativas):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=30).read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or i == tentativas - 1:
+                raise
+        except urllib.error.URLError:
+            if i == tentativas - 1:
+                raise
+        time.sleep(5 * 3 ** i)  # 5 s, 15 s
 
 
 def next_data(t):
@@ -106,10 +116,10 @@ def main():
 
         def f(x):
             b = x.get('bestOffer')
-            if isinstance(b, dict) and b.get('merchantName') in LOJAS and x.get('url') and float(x.get('price') or 0) >= 30:
+            if isinstance(b, dict) and b.get('merchantName') in LOJAS and str(x.get('url', '')).startswith('/') and not str(x.get('url')).startswith('/lead') and float(x.get('price') or 0) >= 30:
                 produtos.setdefault(x['url'].split('?')[0], x)
         walk(d, f)
-        time.sleep(0.5)
+        time.sleep(1.5)
     print('produtos das 3 lojas:', len(produtos), file=sys.stderr)
 
     itens = []
@@ -137,10 +147,10 @@ def main():
         if not da_loja or len(dias) < 20:
             continue
         oferta = min(da_loja, key=lambda o: float(o['price']))
-        preco = float(oferta['price'])
+        preco = round(float(oferta['price']), 2)
         mediana = statistics.median(hist[k] for k in dias[-31:-1])
         desconto = 100 * (1 - preco / mediana)
-        time.sleep(0.5)
+        time.sleep(1.5)
         if desconto < MIN_DESCONTO:
             continue
         pid, url = afiliado(link_da_loja(oferta['id']))
