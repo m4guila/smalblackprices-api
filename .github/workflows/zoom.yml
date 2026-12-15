@@ -1,0 +1,23 @@
+name: Importar ofertas do Zoom
+
+on:
+  # Teste manual por enquanto (Actions > Importar ofertas do Zoom > Run workflow)
+  workflow_dispatch:
+    inputs:
+      min_desconto:
+        description: "Desconto real mínimo (%) contra a mediana dos 30 dias"
+        default: "20"
+
+jobs:
+  importar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acordar a API (Render grátis)
+        run: curl -s -m 90 -o /dev/null https://smalblackprices-api.onrender.com/api/health || true
+      - name: Buscar no Zoom e importar
+        env:
+          REFRESH_KEY: ${{ secrets.REFRESH_KEY }}
+          MIN_DESCONTO: ${{ inputs.min_desconto }}
+        run: python3 scripts/zoom_import.py

@@ -149,6 +149,51 @@ app.post('/api/refresh', async (req, res) => {
   // Tudo falhou (ex.: créditos da GeckoAPI acabaram): o job do GitHub fica vermelho
   res.status(report.every(r => r.erro) ? 502 : 200).json(report);
 });
+// Importa produtos de outra fonte (ex.: Zoom) junto com o histórico de preço deles,
+// para o site mostrar o gráfico. Chamado pelo workflow zoom.yml com a mesma REFRESH_KEY.
+// Corpo: { items: [{ id, title, price, url, image, store, category, original_price?,
+//                    history: [{ day: "2026-11-20", price: 123.4 }] }] }
+app.post('/api/import', async (req, res) => {
+  if (!process.env.REFRESH_KEY || req.get('x-refresh-key') !== process.env.REFRESH_KEY) {
+    return res.status(401).json({ error: 'não autorizado' });
+  }
+  const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 200) : [];
+  const ok = (it) => it && typeof it.id === 'string' && it.id.length <= 40 && it.title &&
+    Number(it.price) > 0 && /^https:\/\//.test(it.url || '') && it.store && CATEGORY_KEYS.has(it.category);
+  const rows = items.filter(ok);
+  if (!rows.length) return res.status(400).json({ error: 'nenhum item válido' });
+  const now = new Date().toISOString();
+  const base = (r) => ({ id: r.id, title: String(r.title).slice(0, 300), price: Number(r.price),
+    url: r.url, image: r.image || null, store: String(r.store).slice(0, 40),
+    category: r.category, updated_at: now });
+  try {
+    let { error } = await supabase.from('products')
+      .upsert(rows.map(r => ({ ...base(r), original_price: Number(r.original_price) || null })));
+    if (error && /original_price/.test(error.message)) {
+      ({ error } = await supabase.from('products').upsert(rows.map(base)));
+    }
+    if (error) throw new Error('products: ' + error.message);
+    // Dias antigos: só preenche o que falta (não apaga o que a GeckoAPI já gravou)
+    const old = rows.flatMap(r => (Array.isArray(r.history) ? r.history : [])
+      .filter(h => /^\d{4}-\d{2}-\d{2}$/.test(h.day) && Number(h.price) > 0 && h.day !== brDate())
+      .slice(-60).map(h => ({ product_id: r.id, price: Number(h.price), day: h.day })));
+    for (let i = 0; i < old.length; i += 500) {
+      const { error: e } = await supabase.from('prices')
+        .upsert(old.slice(i, i + 500), { onConflict: 'product_id,day', ignoreDuplicates: true });
+      if (e) throw new Error('prices: ' + e.message);
+    }
+    const { error: e2 } = await supabase.from('prices')
+      .upsert(rows.map(r => ({ product_id: r.id, price: Number(r.price), day: brDate() })),
+        { onConflict: 'product_id,day' });
+    if (e2) throw new Error('prices: ' + e2.message);
+    catalogCache.at = 0;
+    res.json({ salvos: rows.length, dias: old.length, ignorados: items.length - rows.length });
+  } catch (e) {
+    console.error(e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Ordem do site = mesma régua do bot: menor preço já visto > abaixo do típico > resto
 // > acima do típico; dentro de cada grupo, o maior desconto primeiro.
 async function priceHistory(ids) {
@@ -190,7 +235,7 @@ function toFront(r) {
     url: r.url,
     image: r.image,
     store: r.store,
-    storeLogo: '🅰️',
+    storeLogo: r.store === 'Amazon' ? '🅰️' : '🛒',
     rating: null,
     checkedAt: r.updated_at
   };
