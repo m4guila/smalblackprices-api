@@ -3,6 +3,8 @@ pelo histórico de preço e manda para a API (/api/import), para o site mostrar 
 
 Desconto real = preço de hoje contra a MEDIANA dos 30 dias anteriores (não o "de" da loja).
 Uso: REFRESH_KEY=... python3 scripts/zoom_import.py      (DRY_RUN=1 só imprime)
+MIN_DESCONTO=-100 importa todos (catálogo do site); LINKS_CACHE=arquivo.json guarda o link
+da loja de cada oferta, para não passar de novo pelo redirecionamento do Zoom todo dia.
 """
 import json, os, re, statistics, sys, time, urllib.error, urllib.request
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
@@ -107,6 +109,13 @@ def afiliado(loc):
 
 
 def main():
+    cache_path = os.environ.get('LINKS_CACHE')
+    cache = {}
+    if cache_path and os.path.exists(cache_path):
+        try:
+            cache = json.load(open(cache_path))
+        except Exception:
+            cache = {}
     produtos = {}
     for pg in PAGINAS:
         try:
@@ -153,25 +162,39 @@ def main():
         time.sleep(1.5)
         if desconto < MIN_DESCONTO:
             continue
-        pid, url = afiliado(link_da_loja(oferta['id']))
+        oid = str(oferta['id'])
+        if oid in cache:
+            pid, url = cache[oid]
+        else:
+            pid, url = afiliado(link_da_loja(oid))
+            if pid:
+                cache[oid] = [pid, url]
+            time.sleep(1)
         if not pid:
             print('sem link da loja:', x.get('name'), file=sys.stderr); continue
         itens.append({'id': pid, 'title': x.get('name', '')[:300], 'price': preco,
-                      'original_price': round(mediana, 2), 'url': url, 'image': x.get('image'),
+                      'original_price': round(mediana, 2) if mediana > preco else None, 'url': url, 'image': x.get('image'),
                       'store': LOJAS[loja], 'category': categoria(x.get('categorySeoUrl') or path),
                       'history': [{'day': k, 'price': hist[k]} for k in dias]})
-        print(f"{round(desconto)}% {LOJAS[loja]} {preco} (mediana {mediana:.2f}) {x.get('name')}", file=sys.stderr)
-        time.sleep(1)
+        if desconto >= 10:
+            print(f"{round(desconto)}% {LOJAS[loja]} {preco} (mediana {mediana:.2f}) {x.get('name')}", file=sys.stderr)
 
+    if cache_path:
+        json.dump(cache, open(cache_path, 'w'))
     print('com desconto real >=', MIN_DESCONTO, '%:', len(itens), file=sys.stderr)
     if os.environ.get('DRY_RUN') or not itens:
         print(json.dumps(itens, ensure_ascii=False)[:3000])
         return
-    req = urllib.request.Request(API + '/api/import', method='POST',
-                                 data=json.dumps({'items': itens}).encode(),
-                                 headers={'Content-Type': 'application/json',
-                                          'x-refresh-key': os.environ['REFRESH_KEY'].strip()})
-    print(urllib.request.urlopen(req, timeout=300).read().decode())
+    salvos = 0
+    for i in range(0, len(itens), 40):  # o express aceita até 100 KB por chamada
+        req = urllib.request.Request(API + '/api/import', method='POST',
+                                     data=json.dumps({'items': itens[i:i + 40]}).encode(),
+                                     headers={'Content-Type': 'application/json',
+                                              'x-refresh-key': os.environ['REFRESH_KEY'].strip()})
+        r = json.loads(urllib.request.urlopen(req, timeout=300).read().decode())
+        print(r)
+        salvos += r.get('salvos', 0)
+    print('total salvo:', salvos)
 
 
 if __name__ == '__main__':

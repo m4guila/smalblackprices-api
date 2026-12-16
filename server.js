@@ -6,7 +6,7 @@ const { createClient } = require('@supabase/supabase-js');
 const app = express();
 app.set('trust proxy', 1);
 app.use(cors({ origin: 'https://smalblackprices.netlify.app' }));
-app.use(express.json());
+app.use(express.json({ limit: '1mb' })); // /api/import manda lotes com histórico
 app.use('/api/', rateLimit({ windowMs: 60 * 1000, max: 300 }));
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
