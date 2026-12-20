@@ -7,10 +7,29 @@ on:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
-      - name: Atualizar produtos
+      - name: Atualizar produtos (GeckoAPI)
+        id: gecko
+        # Sem créditos na GeckoAPI o site continua sendo alimentado pelo Zoom (passo abaixo)
+        continue-on-error: true
         run: |
           curl -sS --fail-with-body -X POST https://smalblackprices-api.onrender.com/api/refresh \
             -H "x-refresh-key: ${{ secrets.REFRESH_KEY }}" \
             --max-time 300
+
+      - uses: actions/checkout@v4
+
+      - name: Links já conhecidos do Zoom
+        uses: actions/cache@v4
+        with:
+          path: zoom_links.json
+          key: zoom-links-${{ github.run_id }}
+          restore-keys: zoom-links-
+
+      - name: Catálogo do site pelo Zoom (com histórico de preço)
+        env:
+          REFRESH_KEY: ${{ secrets.REFRESH_KEY }}
+          MIN_DESCONTO: "-100"
+          LINKS_CACHE: zoom_links.json
+        run: python3 scripts/zoom_import.py
