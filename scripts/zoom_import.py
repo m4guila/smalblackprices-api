@@ -181,6 +181,15 @@ def main():
 
     if cache_path:
         json.dump(cache, open(cache_path, 'w'))
+    # dois produtos do Zoom podem levar ao mesmo link da loja (mesmo ASIN/SKU); id repetido
+    # no mesmo lote faz o upsert do Postgres falhar ("cannot affect row a second time") -> 500
+    unicos = {}
+    for it in itens:
+        if it['id'] not in unicos or it['price'] < unicos[it['id']]['price']:
+            unicos[it['id']] = it
+    if len(unicos) < len(itens):
+        print('ids repetidos removidos:', len(itens) - len(unicos), file=sys.stderr)
+    itens = list(unicos.values())
     print('com desconto real >=', MIN_DESCONTO, '%:', len(itens), file=sys.stderr)
     if os.environ.get('DRY_RUN') or not itens:
         print(json.dumps(itens, ensure_ascii=False)[:3000])
