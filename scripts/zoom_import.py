@@ -181,20 +181,48 @@ def main():
 
     if cache_path:
         json.dump(cache, open(cache_path, 'w'))
+    # dois produtos do Zoom podem levar ao mesmo link da loja (mesmo ASIN/SKU); id repetido
+    # no mesmo lote faz o upsert do Postgres falhar ("cannot affect row a second time") -> 500
+    unicos = {}
+    for it in itens:
+        if it['id'] not in unicos or it['price'] < unicos[it['id']]['price']:
+            unicos[it['id']] = it
+    if len(unicos) < len(itens):
+        print('ids repetidos removidos:', len(itens) - len(unicos), file=sys.stderr)
+    itens = list(unicos.values())
     print('com desconto real >=', MIN_DESCONTO, '%:', len(itens), file=sys.stderr)
     if os.environ.get('DRY_RUN') or not itens:
         print(json.dumps(itens, ensure_ascii=False)[:3000])
         return
-    salvos = 0
+    salvos, falhas = 0, 0
     for i in range(0, len(itens), 40):  # o express aceita até 100 KB por chamada
-        req = urllib.request.Request(API + '/api/import', method='POST',
-                                     data=json.dumps({'items': itens[i:i + 40]}).encode(),
-                                     headers={'Content-Type': 'application/json',
-                                              'x-refresh-key': os.environ['REFRESH_KEY'].strip()})
-        r = json.loads(urllib.request.urlopen(req, timeout=300).read().decode())
+        corpo = json.dumps({'items': itens[i:i + 40]}).encode()
+        r, motivo = None, ''
+        # a API (Render grátis + Supabase) às vezes devolve 500 num lote: tenta de novo
+        # e, se não der, segue com os outros lotes em vez de perder a atualização toda
+        for tentativa in range(3):
+            try:
+                req = urllib.request.Request(API + '/api/import', method='POST', data=corpo,
+                                             headers={'Content-Type': 'application/json',
+                                                      'x-refresh-key': os.environ['REFRESH_KEY'].strip()})
+                r = json.loads(urllib.request.urlopen(req, timeout=300).read().decode())
+                break
+            except urllib.error.HTTPError as e:
+                motivo = f'HTTP {e.code}: {e.read()[:300]!r}'
+                if e.code < 500:
+                    break
+            except urllib.error.URLError as e:
+                motivo = str(e)
+            time.sleep(10 * (tentativa + 1))
+        if r is None:
+            falhas += 1
+            print(f'lote {i // 40 + 1} falhou ({motivo})', file=sys.stderr)
+            continue
         print(r)
         salvos += r.get('salvos', 0)
-    print('total salvo:', salvos)
+    print('total salvo:', salvos, '| lotes com falha:', falhas)
+    if not salvos:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
